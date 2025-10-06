@@ -7,8 +7,8 @@ M.defaults = {
 	-- Directory where session logs are stored
 	session_dir = vim.fn.expand("~/.ncc/sessions"),
 
-	-- Log file path (project-local by default)
-	log_file = vim.fn.getcwd() .. "/neocode.log",
+	-- Log file path (in ~/.ncc directory)
+	log_file = vim.fn.expand("~/.ncc/neocode.log"),
 
 	-- Keymaps for diff review
 	keymaps = {
@@ -35,6 +35,13 @@ M.defaults = {
 
 	-- Notification level
 	notify_level = vim.log.levels.INFO,
+
+	-- Debounce delay for autocmd handlers (milliseconds)
+	-- Prevents rapid-fire autocmd cascades that can freeze nvim
+	debounce_delay = 100,
+
+	-- Use virtual lines below instead of above (more stable)
+	virt_lines_above = false,
 }
 
 -- Current configuration (merged with user config)

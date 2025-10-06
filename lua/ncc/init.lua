@@ -13,11 +13,7 @@ function M.setup(opts)
 	-- Create commands
 	M.create_commands()
 
-	-- Setup autocommands if needed
-	M.setup_autocommands()
-
 	-- Enable auto-review by default
-	local diff = require("ncc.diff")
 	diff.enable_auto_review()
 end
 

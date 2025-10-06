@@ -8,10 +8,7 @@ set -e
 SESSION_ID="${NCC_SESSION:-$(date +%Y%m%d-%H%M%S)-$$}"
 SESSION_DIR="${HOME}/.ncc/sessions"
 SESSION_FILE="${SESSION_DIR}/${SESSION_ID}.json"
-
-# Use project-local log file (find git root or use pwd)
-PROJECT_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
-LOG_FILE="${PROJECT_ROOT}/neocode.log"
+LOG_FILE="${HOME}/.ncc/neocode.log"
 
 # Create session directory if it doesn't exist
 mkdir -p "${SESSION_DIR}"

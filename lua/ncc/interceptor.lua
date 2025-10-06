@@ -68,6 +68,30 @@ function M.read_lock(filepath)
 	return data
 end
 
+-- Read lock file by direct path (for filesystem watcher)
+function M.read_lock_by_path(lock_path)
+	log("read_lock_by_path called for: " .. lock_path)
+
+	if vim.fn.filereadable(lock_path) == 0 then
+		log("Lock file not readable: " .. lock_path)
+		return nil
+	end
+
+	local content = table.concat(vim.fn.readfile(lock_path), "\n")
+	log("Lock file content length: " .. #content)
+	local ok, data = pcall(vim.fn.json_decode, content)
+
+	if not ok then
+		-- Corrupted lock file
+		log("ERROR: Corrupted lock file: " .. lock_path .. " - " .. tostring(data))
+		vim.notify("NCC: Corrupted lock file: " .. lock_path, vim.log.levels.WARN)
+		return nil
+	end
+
+	log("Successfully read lock file")
+	return data
+end
+
 -- Delete lock file after handling
 function M.clear_lock(filepath)
 	local lock_path = M.get_lock_path(filepath)
