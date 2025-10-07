@@ -8,7 +8,7 @@ M.defaults = {
 	session_dir = vim.fn.expand("~/.ncc/sessions"),
 
 	-- Log file path (in ~/.ncc directory)
-	log_file = vim.fn.expand("~/.ncc/neocode.log"),
+	log_file = vim.fn.expand("~/rithwik/projects/neocode/neocode.log"),
 
 	-- Keymaps for diff review
 	keymaps = {

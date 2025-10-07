@@ -8,16 +8,12 @@ local function log(msg)
 	logger.parser(msg)
 end
 
--- Split string into lines
+-- Split string into lines (preserves blank lines)
 local function split_lines(str)
 	if not str or str == "" then
 		return {}
 	end
-	local lines = {}
-	for line in str:gmatch("[^\r\n]+") do
-		table.insert(lines, line)
-	end
-	return lines
+	return vim.split(str, "\n", { plain = true, trimempty = false })
 end
 
 -- Find the starting line number of old_content in the file content
@@ -47,7 +43,7 @@ local function find_line_in_content(file_content, old_content)
 
 	-- Search for the first line of old_content
 	local first_search_line = vim.trim(search_lines[1])
-	log(string.format("find_line_in_content: searching for first line: '%s'", first_search_line))
+	log(string.format("find_line_in_content: searching for first line: '%s' (line count: %d)", first_search_line, #search_lines))
 
 	for i, file_line in ipairs(file_lines) do
 		if vim.trim(file_line) == first_search_line then

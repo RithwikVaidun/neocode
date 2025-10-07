@@ -7,14 +7,21 @@ local M = {}
 
 -- Setup function called by user in their config
 function M.setup(opts)
+	opts = opts or {}
+
 	-- Initialize configuration
-	config.setup(opts or {})
+	config.setup(opts)
 
 	-- Create commands
 	M.create_commands()
 
-	-- Enable auto-review by default
-	diff.enable_auto_review()
+	-- Enable auto-review by default (unless explicitly disabled)
+	if opts.enabled ~= false then
+		vim.notify("NCC: Auto-review enabled", vim.log.levels.INFO)
+		diff.enable_auto_review()
+	else
+		vim.notify("NCC: Auto-review disabled (enabled=false)", vim.log.levels.WARN)
+	end
 end
 
 -- Create user commands

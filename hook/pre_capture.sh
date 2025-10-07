@@ -8,7 +8,7 @@ set -e
 SESSION_ID="${NCC_SESSION:-$(date +%Y%m%d-%H%M%S)-$$}"
 PENDING_DIR="${HOME}/.ncc/pending"
 SESSION_DIR="${HOME}/.ncc/sessions"
-LOG_FILE="${HOME}/.ncc/neocode.log"
+LOG_FILE="$HOME/rithwik/projects/neocode/neocode.log"  
 
 # Create directories
 mkdir -p "${PENDING_DIR}"
@@ -16,6 +16,8 @@ mkdir -p "${SESSION_DIR}"
 
 # Read JSON input from Claude Code via stdin
 INPUT=$(cat)
+#log this
+echo "[HOOK] PRE: Input received: $(echo "$INPUT" | jq -c .)" >> "$LOG_FILE"
 
 # Check if jq is available
 if ! command -v jq &> /dev/null; then

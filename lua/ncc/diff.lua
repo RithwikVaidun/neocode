@@ -123,33 +123,19 @@ local function format_diff_lines(change)
 		{ string.format("━━━ NCC Change %d/%d ━━━", change_num, total_changes), "Title" },
 	})
 
-	-- Process each hunk
-	if change.hunks and #change.hunks > 0 then
-		for hunk_idx, hunk in ipairs(change.hunks) do
-			-- Add hunk header for multiple hunks
-			if #change.hunks > 1 then
-				table.insert(lines, { { hunk.head, "Comment" } })
-			end
+	-- For Edit operations, show full replacement (old_content -> new_content)
+	-- Split old and new content into lines
+	local old_lines = vim.split(change.old_content or "", "\n")
+	local new_lines = vim.split(change.new_content or "", "\n")
 
-			-- Removed lines (old content)
-			if hunk.removed.lines and #hunk.removed.lines > 0 then
-				for _, line in ipairs(hunk.removed.lines) do
-					table.insert(lines, { { "- " .. line, conf.highlights.delete } })
-				end
-			end
+	-- Show all old lines as deletions (red)
+	for _, line in ipairs(old_lines) do
+		table.insert(lines, { { "- " .. line, conf.highlights.delete } })
+	end
 
-			-- Added lines (new content)
-			if hunk.added.lines and #hunk.added.lines > 0 then
-				for _, line in ipairs(hunk.added.lines) do
-					table.insert(lines, { { "+ " .. line, conf.highlights.add } })
-				end
-			end
-
-			-- Add spacing between hunks if there are multiple
-			if hunk_idx < #change.hunks then
-				table.insert(lines, { { "", "Normal" } })
-			end
-		end
+	-- Show all new lines as additions (green)
+	for _, line in ipairs(new_lines) do
+		table.insert(lines, { { "+ " .. line, conf.highlights.add } })
 	end
 
 	-- Footer with keybindings
@@ -164,10 +150,48 @@ local function format_diff_lines(change)
 	return lines
 end
 
+-- Render diff UI for a buffer
+local function render_diff_ui(bufnr, change)
+	if not vim.api.nvim_buf_is_valid(bufnr) then
+		return
+	end
+
+	local ns = get_namespace()
+	local conf = config.get()
+
+	-- Clear previous extmarks first
+	clear_extmarks(bufnr)
+
+	-- Highlight the region being changed
+	local start_line = change.start_line or 0
+	local end_line = change.end_line or start_line
+
+	for i = start_line, end_line do
+		if i < vim.api.nvim_buf_line_count(bufnr) then
+			vim.api.nvim_buf_add_highlight(bufnr, ns, conf.highlights.change, i, 0, -1)
+		end
+	end
+
+	-- Add virtual text showing the diff
+	local virt_lines = format_diff_lines(change)
+	local line = math.min(start_line, vim.api.nvim_buf_line_count(bufnr) - 1)
+
+	-- Use config option for virt_lines placement
+	vim.api.nvim_buf_set_extmark(bufnr, ns, line, 0, {
+		virt_lines = virt_lines,
+		virt_lines_above = conf.virt_lines_above,
+	})
+
+	update_buffer_tick(bufnr)
+end
+
 -- Show a change inline in the buffer (now called from decoration provider)
 local function show_change_inline(change)
 	if not change.start_line then
-		vim.notify("Could not locate change in file: " .. (change.filepath or change.file or "unknown"), vim.log.levels.WARN)
+		vim.notify(
+			"Could not locate change in file: " .. (change.filepath or change.file or "unknown"),
+			vim.log.levels.WARN
+		)
 		return false
 	end
 
@@ -213,38 +237,6 @@ local function show_change_inline(change)
 	return true
 end
 
--- Render diff UI for a buffer (called by show_change_inline and decoration provider)
-function render_diff_ui(bufnr, change)
-	if not vim.api.nvim_buf_is_valid(bufnr) then
-		return
-	end
-
-	local ns = get_namespace()
-	local conf = config.get()
-
-	-- Clear previous extmarks first
-	clear_extmarks(bufnr)
-
-	-- Highlight the region being changed
-	for i = change.start_line, change.end_line do
-		if i < vim.api.nvim_buf_line_count(bufnr) then
-			vim.api.nvim_buf_add_highlight(bufnr, ns, conf.highlights.change, i, 0, -1)
-		end
-	end
-
-	-- Add virtual text showing the diff
-	local virt_lines = format_diff_lines(change)
-	local line = math.min(change.start_line, vim.api.nvim_buf_line_count(bufnr) - 1)
-
-	-- Use config option for virt_lines placement
-	vim.api.nvim_buf_set_extmark(bufnr, ns, line, 0, {
-		virt_lines = virt_lines,
-		virt_lines_above = conf.virt_lines_above,
-	})
-
-	update_buffer_tick(bufnr)
-end
-
 -- Apply a change to the file
 local function apply_change(change)
 	if not change.start_line then
@@ -261,33 +253,27 @@ local function apply_change(change)
 		local new_lines = vim.split(change.new_content, "\n")
 		vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, new_lines)
 	else
-		-- Handle Edit operations using hunks
-		if not change.hunks or #change.hunks == 0 then
-			-- Fallback: no hunks, use old behavior
-			local new_lines = vim.split(change.new_content, "\n")
-			local old_line_count = change.end_line - change.start_line + 1
-			vim.api.nvim_buf_set_lines(bufnr, change.start_line, change.start_line + old_line_count, false, new_lines)
-		else
-			-- Apply each hunk at the correct position
-			local offset = 0 -- Track line offset from previous hunks
+		-- Handle Edit operations
+		-- Replace the old_content region with new_content
+		-- start_line is 0-indexed, end_line is 0-indexed
+		local new_lines = vim.split(change.new_content, "\n")
 
-			for _, hunk in ipairs(change.hunks) do
-				-- Calculate the target line in the buffer
-				-- start_line is where we found the old_content in the file (0-indexed)
-				-- hunk.removed.start is the line number in the old_content (1-indexed)
-				-- We need to adjust by -1 to convert to 0-indexed
-				local target_line = change.start_line + hunk.removed.start - 1 + offset
-				local lines_to_delete = hunk.removed.count
+		-- Calculate how many lines to replace
+		-- We need to count lines in old_content to know how many to delete
+		local old_lines = vim.split(change.old_content or "", "\n")
+		local lines_to_delete = #old_lines
 
-				-- Replace the lines with new content from the hunk
-				vim.api.nvim_buf_set_lines(bufnr, target_line, target_line + lines_to_delete, false, hunk.added.lines)
+		log(string.format("apply_change: start_line=%d, lines_to_delete=%d, new_lines count=%d",
+			change.start_line, lines_to_delete, #new_lines))
+		log(string.format("apply_change: replacing lines %d to %d",
+			change.start_line, change.start_line + lines_to_delete))
 
-				-- Update offset for next hunk
-				-- If we added more lines than we removed, subsequent hunks need to account for this
-				offset = offset + (hunk.added.count - hunk.removed.count)
-			end
-		end
+		-- Replace from start_line to (start_line + lines_to_delete)
+		vim.api.nvim_buf_set_lines(bufnr, change.start_line, change.start_line + lines_to_delete, false, new_lines)
 	end
+
+	-- Mark buffer as unmodified since it now matches what Claude wrote to disk
+	vim.bo[bufnr].modified = false
 
 	return true
 end
@@ -383,7 +369,10 @@ local function reject_current()
 		end
 
 		-- File is already showing original content, no need to revert
-		vim.notify(string.format("Rejected change %d/%d", change.index or 1, #review_state.changes), vim.log.levels.INFO)
+		vim.notify(
+			string.format("Rejected change %d/%d", change.index or 1, #review_state.changes),
+			vim.log.levels.INFO
+		)
 
 		-- If this was the only change (auto-review mode), finish
 		if #review_state.changes == 1 then
@@ -507,8 +496,14 @@ function M.intercept_change(bufnr, filepath)
 			-- Parse change to compute hunks and line positions
 			log("Calling parser.parse_change")
 			local parsed = parser.parse_change(change)
-			log(string.format("Parsed change: start_line=%s, end_line=%s, hunks=%d",
-				tostring(parsed.start_line), tostring(parsed.end_line), #(parsed.hunks or {})))
+			log(
+				string.format(
+					"Parsed change: start_line=%s, end_line=%s, hunks=%d",
+					tostring(parsed.start_line),
+					tostring(parsed.end_line),
+					#(parsed.hunks or {})
+				)
+			)
 
 			-- Add reference to lock data for cleanup
 			parsed.lock_filepath = filepath
@@ -539,7 +534,6 @@ function M.intercept_change(bufnr, filepath)
 		end)
 	end)
 end
-
 
 -- Setup decoration provider for lazy rendering (similar to avante.nvim)
 function setup_decoration_provider()
