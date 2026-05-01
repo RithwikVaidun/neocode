@@ -2,14 +2,8 @@
 
 local config = require("ncc.config")
 local parser = require("ncc.parser")
-local logger = require("ncc.logger")
 
 local M = {}
-
--- Logging utility
-local function log(msg)
-	logger.diff(msg)
-end
 
 -- Autocmd ID for BufReadPre
 local autocmd_id = nil
@@ -63,14 +57,12 @@ local function add_visited_buffer(bufnr, filepath, change)
 		change = change,
 		filepath = name,
 	}
-	log("Added buffer to visited cache: " .. name)
 end
 
 -- Remove a buffer from the visited buffers cache
 local function remove_visited_buffer(bufnr)
 	local name = vim.api.nvim_buf_get_name(bufnr)
 	visited_buffers[name] = nil
-	log("Removed buffer from visited cache: " .. name)
 end
 
 -- Check if buffer needs processing (tick changed)
@@ -116,26 +108,45 @@ local function format_diff_lines(change)
 	local lines = {}
 	local conf = config.get()
 
-	-- Header
-	local change_num = change.index or review_state.current_index or 1
-	local total_changes = review_state.changes and #review_state.changes or 1
-	table.insert(lines, {
-		{ string.format("━━━ NCC Change %d/%d ━━━", change_num, total_changes), "Title" },
+	-- Use vim.diff to compute actual changes (like Claude Code does)
+	local old_content = change.old_content or ""
+	local new_content = change.new_content or ""
+
+	local old_lines = vim.split(old_content, "\n", { plain = true })
+	local new_lines = vim.split(new_content, "\n", { plain = true })
+
+	-- Compute diff using vim.diff
+	local diff_result = vim.diff(old_content, new_content, {
+		result_type = "indices",
+		algorithm = "histogram",
 	})
 
-	-- For Edit operations, show full replacement (old_content -> new_content)
-	-- Split old and new content into lines
-	local old_lines = vim.split(change.old_content or "", "\n")
-	local new_lines = vim.split(change.new_content or "", "\n")
+	-- Display only the changed lines
+	if diff_result and #diff_result > 0 then
+		for _, hunk in ipairs(diff_result) do
+			local old_start, old_count, new_start, new_count = hunk[1], hunk[2], hunk[3], hunk[4]
 
-	-- Show all old lines as deletions (red)
-	for _, line in ipairs(old_lines) do
-		table.insert(lines, { { "- " .. line, conf.highlights.delete } })
-	end
+			-- Show removed lines (if any)
+			if old_count > 0 then
+				for i = old_start, old_start + old_count - 1 do
+					if old_lines[i] then
+						table.insert(lines, { { "- " .. old_lines[i], conf.highlights.delete } })
+					end
+				end
+			end
 
-	-- Show all new lines as additions (green)
-	for _, line in ipairs(new_lines) do
-		table.insert(lines, { { "+ " .. line, conf.highlights.add } })
+			-- Show added lines (if any)
+			if new_count > 0 then
+				for i = new_start, new_start + new_count - 1 do
+					if new_lines[i] then
+						table.insert(lines, { { "+ " .. new_lines[i], conf.highlights.add } })
+					end
+				end
+			end
+		end
+	else
+		-- No changes detected - this shouldn't happen, but show something
+		table.insert(lines, { { "+ " .. new_content, conf.highlights.add } })
 	end
 
 	-- Footer with keybindings
@@ -199,7 +210,6 @@ local function show_change_inline(change)
 	vim.schedule(function()
 		-- Check if buffer is still valid
 		if not change.filepath or change.filepath == "" then
-			log("ERROR: Invalid filepath in show_change_inline")
 			return
 		end
 
@@ -248,6 +258,17 @@ local function apply_change(change)
 		return false
 	end
 
+	-- NEW BEHAVIOR: If file already written, it's already applied - just ensure saved
+	if change.file_already_written then
+		-- Buffer already has new_content, just ensure it's saved to disk
+		vim.api.nvim_buf_call(bufnr, function()
+			vim.cmd("silent write")
+		end)
+		vim.bo[bufnr].modified = false
+		return true
+	end
+
+	-- OLD BEHAVIOR: For legacy cases where buffer has old_content
 	-- Handle Write operations (entire file replacement)
 	if change.type == "write" then
 		local new_lines = vim.split(change.new_content, "\n")
@@ -259,29 +280,60 @@ local function apply_change(change)
 		local new_lines = vim.split(change.new_content, "\n")
 
 		-- Calculate how many lines to replace
-		-- We need to count lines in old_content to know how many to delete
-		local old_lines = vim.split(change.old_content or "", "\n")
-		local lines_to_delete = #old_lines
+		-- Buffer currently has old_content, we're replacing with new_content
+		local old_line_count
+		if not change.old_content or change.old_content == "" then
+			-- Empty old_content means this is an addition
+			old_line_count = 0
+		else
+			old_line_count = #vim.split(change.old_content, "\n")
+		end
 
-		log(string.format("apply_change: start_line=%d, lines_to_delete=%d, new_lines count=%d",
-			change.start_line, lines_to_delete, #new_lines))
-		log(string.format("apply_change: replacing lines %d to %d",
-			change.start_line, change.start_line + lines_to_delete))
-
-		-- Replace from start_line to (start_line + lines_to_delete)
-		vim.api.nvim_buf_set_lines(bufnr, change.start_line, change.start_line + lines_to_delete, false, new_lines)
+		-- Replace from start_line to (start_line + old_line_count)
+		vim.api.nvim_buf_set_lines(bufnr, change.start_line, change.start_line + old_line_count, false, new_lines)
 	end
 
-	-- Mark buffer as unmodified since it now matches what Claude wrote to disk
+	-- Save to disk
+	vim.api.nvim_buf_call(bufnr, function()
+		vim.cmd("silent write")
+	end)
+
+	-- Mark buffer as unmodified since it now matches disk
 	vim.bo[bufnr].modified = false
 
 	return true
 end
 
--- Reject a change (just mark as reviewed, don't apply)
+-- Reject a change - revert new_content back to old_content
 local function reject_change(change)
-	-- Could mark as rejected in the session if we want to track that
-	-- For now, we just skip it
+	if not change.start_line then
+		return false
+	end
+
+	local bufnr = vim.fn.bufnr(change.filepath)
+	if bufnr == -1 then
+		return false
+	end
+
+	-- NEW BEHAVIOR: If file already written, we need to revert it
+	if change.file_already_written then
+		-- Buffer currently has new_content, revert to old_content
+		local old_lines = vim.split(change.old_content or "", "\n")
+		local new_content_line_count = #vim.split(change.new_content or "", "\n")
+
+		-- Replace new_content with old_content
+		vim.api.nvim_buf_set_lines(bufnr, change.start_line, change.start_line + new_content_line_count, false, old_lines)
+
+		-- Save to disk
+		vim.api.nvim_buf_call(bufnr, function()
+			vim.cmd("silent write")
+		end)
+
+		vim.bo[bufnr].modified = false
+		return true
+	end
+
+	-- OLD BEHAVIOR: Buffer already has old_content, nothing to do
 	return true
 end
 
@@ -368,7 +420,7 @@ local function reject_current()
 			interceptor.clear_lock(change.lock_filepath)
 		end
 
-		-- File is already showing original content, no need to revert
+		-- Buffer and disk already have old_content (reverted in intercept_change)
 		vim.notify(
 			string.format("Rejected change %d/%d", change.index or 1, #review_state.changes),
 			vim.log.levels.INFO
@@ -444,12 +496,10 @@ end
 function M.intercept_change(bufnr, filepath)
 	-- Guard against re-entry
 	if review_state.is_processing then
-		log("WARN: Already processing a change, skipping")
 		return
 	end
 
 	review_state.is_processing = true
-	log("intercept_change called for bufnr=" .. bufnr .. " filepath=" .. filepath)
 
 	-- Schedule I/O operations to avoid blocking UI
 	vim.schedule(function()
@@ -458,27 +508,18 @@ function M.intercept_change(bufnr, filepath)
 		-- Read lock file (I/O operation)
 		local lock_data = interceptor.read_lock(filepath)
 		if not lock_data then
-			log("ERROR: Failed to read lock file for: " .. filepath)
 			vim.notify("NCC: Failed to read lock file for: " .. filepath, vim.log.levels.ERROR)
 			review_state.is_processing = false
 			return
 		end
-		log("Lock data read successfully")
 
 		-- Schedule buffer manipulation separately
 		vim.schedule(function()
 			-- Check buffer is still valid
 			if not vim.api.nvim_buf_is_valid(bufnr) then
-				log("ERROR: Buffer no longer valid")
 				review_state.is_processing = false
 				return
 			end
-
-			-- File currently has Claude's NEW content (from disk)
-			-- We need to replace it with ORIGINAL content
-			local original_lines = vim.split(lock_data.original_file, "\n")
-			vim.api.nvim_buf_set_lines(bufnr, 0, -1, false, original_lines)
-			vim.bo[bufnr].modified = false
 
 			-- Create change object for diff display
 			local change = {
@@ -488,22 +529,23 @@ function M.intercept_change(bufnr, filepath)
 				new_content = lock_data.new_content,
 				original_file = lock_data.original_file,
 				tool = lock_data.tool_name,
-				session_id = lock_data.session_id,
 				applied = false,
 				reviewed = false,
 			}
 
 			-- Parse change to compute hunks and line positions
-			log("Calling parser.parse_change")
 			local parsed = parser.parse_change(change)
-			log(
-				string.format(
-					"Parsed change: start_line=%s, end_line=%s, hunks=%d",
-					tostring(parsed.start_line),
-					tostring(parsed.end_line),
-					#(parsed.hunks or {})
-				)
-			)
+
+			-- Ensure buffer is loaded
+			if not vim.api.nvim_buf_is_loaded(bufnr) then
+				vim.api.nvim_buf_call(bufnr, function()
+					vim.cmd("edit " .. vim.fn.fnameescape(filepath))
+				end)
+			end
+
+			-- NEW BEHAVIOR: Keep the file as-is with new_content
+			-- Don't revert the buffer - we'll show the diff and let user accept/reject
+			-- Buffer and disk both have Claude's new_content already
 
 			-- Add reference to lock data for cleanup
 			parsed.lock_filepath = filepath
@@ -517,17 +559,12 @@ function M.intercept_change(bufnr, filepath)
 			review_state.active_bufnr = bufnr
 
 			-- Show the diff UI
-			log("Calling show_change_inline")
 			local shown = show_change_inline(parsed)
-			log(string.format("show_change_inline returned: %s", tostring(shown)))
 			if shown then
-				log("Setting up keymaps and showing notification")
 				setup_keymaps(bufnr)
 				vim.schedule(function()
 					vim.notify("NCC: Claude Code made a change - review it now", vim.log.levels.INFO)
 				end)
-			else
-				log("ERROR: show_change_inline returned false, UI not displayed")
 			end
 
 			review_state.is_processing = false
@@ -551,7 +588,6 @@ function setup_decoration_provider()
 
 			-- Check if buffer needs re-processing (tick changed)
 			if needs_processing(bufnr) then
-				log("Decoration provider: buffer tick changed, re-rendering")
 				-- Re-render the diff UI
 				if cached.change then
 					render_diff_ui(bufnr, cached.change)
@@ -561,38 +597,31 @@ function setup_decoration_provider()
 			return true -- We handled this buffer
 		end,
 	})
-
-	log("Decoration provider set up")
 end
 
 -- Handle a detected lock file
 local function handle_lock_file(lock_filename)
-	log("handle_lock_file called for: " .. lock_filename)
-
 	local interceptor = require("ncc.interceptor")
-	local lock_path = vim.fn.expand("~/.ncc/pending") .. "/" .. lock_filename
+	local conf = config.get()
+	local lock_path = conf.pending_dir .. "/" .. lock_filename
 
 	-- Read the lock file to get the actual filepath
 	vim.schedule(function()
 		local lock_data = interceptor.read_lock_by_path(lock_path)
 		if not lock_data then
-			log("ERROR: Could not read lock file: " .. lock_path)
 			return
 		end
 
 		local filepath = lock_data.filepath
-		log("Lock file is for: " .. filepath)
 
 		-- Check if we have a buffer for this file
 		local bufnr = vim.fn.bufnr(filepath)
 
 		if bufnr ~= -1 and vim.api.nvim_buf_is_loaded(bufnr) then
 			-- Buffer is loaded - handle it immediately
-			log("Buffer is loaded (bufnr=" .. bufnr .. "), intercepting change")
 			M.intercept_change(bufnr, filepath)
 		else
 			-- Buffer not loaded yet - mark for intercept on next load
-			log("Buffer not loaded yet, marking for pending intercept")
 			visited_buffers[filepath] = {
 				pending_intercept = true,
 				lock_path = lock_path,
@@ -603,7 +632,8 @@ end
 
 -- Setup filesystem watcher for lock files
 function setup_lock_watcher()
-	local lock_dir = vim.fn.expand("~/.ncc/pending")
+	local conf = config.get()
+	local lock_dir = conf.pending_dir
 
 	-- Ensure directory exists
 	vim.fn.mkdir(lock_dir, "p")
@@ -613,13 +643,11 @@ function setup_lock_watcher()
 
 	local function on_change(err, filename, events)
 		if err then
-			log("ERROR: Filesystem watcher error: " .. tostring(err))
 			return
 		end
 
 		-- Filter for .lock files only
 		if filename and filename:match("%.lock$") then
-			log("Lock file event detected: " .. filename)
 			-- Debounce: filesystem can fire multiple events for one file
 			debounce(0, function()
 				handle_lock_file(filename)
@@ -629,15 +657,11 @@ function setup_lock_watcher()
 
 	-- Start watching the directory
 	lock_watcher:start(lock_dir, {}, vim.schedule_wrap(on_change))
-
-	log("Filesystem watcher started for: " .. lock_dir)
 end
 
 -- Setup autocmds to intercept file changes (refactored with debouncing)
 function M.enable_auto_review()
-	log("enable_auto_review called")
 	if autocmd_id then
-		log("Auto-review already enabled")
 		vim.notify("NCC auto-review already enabled", vim.log.levels.WARN)
 		return
 	end
@@ -645,27 +669,20 @@ function M.enable_auto_review()
 	local interceptor = require("ncc.interceptor")
 
 	-- Clean up old locks on startup (scheduled to avoid blocking)
-	log("Cleaning up old locks")
 	vim.schedule(function()
 		interceptor.cleanup_old_locks()
 	end)
 
 	local group = vim.api.nvim_create_augroup("NccAutoReview", { clear = true })
-	log("Created autocmd group NccAutoReview")
 
 	-- Handler for both cases: buffer loaded or just opened (with debouncing)
 	local function handle_potential_change(bufnr, filepath)
-		log("handle_potential_change: bufnr=" .. bufnr .. " filepath=" .. filepath)
-
 		-- Debounce to prevent rapid-fire autocmd cascades
 		debounce(bufnr, function()
 			-- Check if interceptor has pending change (scheduled to avoid I/O blocking)
 			vim.schedule(function()
 				if interceptor.has_pending_change(filepath) then
-					log("Pending change detected, calling intercept_change")
 					M.intercept_change(bufnr, filepath)
-				else
-					log("No pending change detected")
 				end
 			end)
 		end) -- Use config debounce_delay
@@ -675,33 +692,29 @@ function M.enable_auto_review()
 	vim.api.nvim_create_autocmd("FileChangedShell", {
 		group = group,
 		callback = function(args)
-			log("FileChangedShell triggered for buffer " .. args.buf)
 			local filepath = vim.api.nvim_buf_get_name(args.buf)
-			log("FileChangedShell filepath: " .. filepath)
 
 			-- Check if there's a pending change (lock file exists)
 			if interceptor.has_pending_change(filepath) then
-				log("Lock file exists, auto-reloading buffer")
 				-- Tell nvim to reload the file automatically
 				vim.v.fcs_choice = "reload"
+				vim.notify("NCC: Auto-reloading file (lock detected)", vim.log.levels.DEBUG)
 				return
+			else
+				vim.notify("NCC: FileChangedShell but no lock found for " .. filepath, vim.log.levels.DEBUG)
 			end
 		end,
 	})
-	log("Created FileChangedShell autocmd")
 
 	-- Case 2: File opened after Claude wrote it (check for pending intercepts)
 	vim.api.nvim_create_autocmd("BufReadPost", {
 		group = group,
 		callback = function(args)
-			log("BufReadPost triggered for buffer " .. args.buf)
 			local filepath = vim.api.nvim_buf_get_name(args.buf)
-			log("BufReadPost filepath: " .. filepath)
 
 			-- Check if this file has a pending intercept from filesystem watcher
 			local cached = visited_buffers[filepath]
 			if cached and cached.pending_intercept then
-				log("Found pending intercept, triggering immediately")
 				M.intercept_change(args.buf, filepath)
 			else
 				-- Fallback: check if lock file exists
@@ -709,7 +722,6 @@ function M.enable_auto_review()
 			end
 		end,
 	})
-	log("Created BufReadPost autocmd")
 
 	-- Case 3: Prevent user from saving during active review
 	vim.api.nvim_create_autocmd("BufWritePre", {
@@ -733,7 +745,6 @@ function M.enable_auto_review()
 		callback = function(args)
 			local name = vim.api.nvim_buf_get_name(args.buf)
 			if visited_buffers[name] then
-				log("BufDelete: Removing buffer from visited cache: " .. name)
 				visited_buffers[name] = nil
 				-- Also clean up debounce timer
 				if debounce_timers[name] then
@@ -751,7 +762,6 @@ function M.enable_auto_review()
 			-- Stop filesystem watcher before exiting
 			if lock_watcher then
 				lock_watcher:stop()
-				log("Stopped filesystem watcher on exit")
 			end
 		end,
 	})
@@ -763,7 +773,6 @@ function M.enable_auto_review()
 	setup_lock_watcher()
 
 	autocmd_id = true
-	log("Auto-review enabled successfully")
 end
 
 -- Disable auto-review
@@ -777,7 +786,6 @@ function M.disable_auto_review()
 	if lock_watcher then
 		lock_watcher:stop()
 		lock_watcher = nil
-		log("Stopped filesystem watcher")
 	end
 
 	vim.api.nvim_del_augroup_by_name("NccAutoReview")

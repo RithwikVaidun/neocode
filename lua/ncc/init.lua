@@ -52,7 +52,8 @@ function M.create_commands()
 		print("Has pending change: " .. tostring(interceptor.has_pending_change(current_file)))
 
 		-- List all lock files
-		local locks = vim.fn.glob(vim.fn.expand("~/.ncc/pending/*.lock"), false, true)
+		local conf = config.get()
+		local locks = vim.fn.glob(conf.pending_dir .. "/*.lock", false, true)
 		print("Lock files found: " .. #locks)
 		for _, lock in ipairs(locks) do
 			print("  - " .. lock)

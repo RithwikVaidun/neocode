@@ -1,0 +1,4 @@
+[submodule "codecompanion.nvim"]
+	path = codecompanion.nvim
+	url = git@github.com:RithwikVaidun/codecompanion.nvim.git
+	branch = cursor-like

@@ -1,2 +1,7 @@
 # NCC log file
 # neocode.log
+
+# Test lock files
+test/pending/
+agent-client-protocol/
+claude-code-acp/

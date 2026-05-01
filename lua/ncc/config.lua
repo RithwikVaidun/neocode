@@ -4,11 +4,9 @@ local M = {}
 
 -- Default configuration
 M.defaults = {
-	-- Directory where session logs are stored
-	session_dir = vim.fn.expand("~/.ncc/sessions"),
-
-	-- Log file path (in ~/.ncc directory)
-	log_file = vim.fn.expand("~/rithwik/projects/neocode/neocode.log"),
+	-- Lock file directory (where Claude Code writes pending changes)
+	-- Can be overridden for testing (e.g., "./test/pending")
+	pending_dir = vim.fn.expand("~/.ncc/pending"),
 
 	-- Keymaps for diff review
 	keymaps = {
@@ -50,9 +48,6 @@ M.options = {}
 -- Setup function to merge user config with defaults
 function M.setup(user_config)
 	M.options = vim.tbl_deep_extend("force", M.defaults, user_config or {})
-
-	-- Ensure session directory exists
-	vim.fn.mkdir(M.options.session_dir, "p")
 
 	return M.options
 end

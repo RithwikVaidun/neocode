@@ -4,15 +4,18 @@
 
 set -e
 
+# Skip if we're in the neocode repo itself (except test folder)
+if [[ "$(pwd)" == *"/neocode"* && "$(pwd)" != *"/neocode/test"* ]]; then
+	exit 0
+fi
+
 # Get session ID from environment or generate one
 SESSION_ID="${NCC_SESSION:-$(date +%Y%m%d-%H%M%S)-$$}"
 PENDING_DIR="${HOME}/.ncc/pending"
-SESSION_DIR="${HOME}/.ncc/sessions"
-LOG_FILE="$HOME/rithwik/projects/neocode/neocode.log"  
+LOG_FILE="$HOME/rithwik/projects/neocode/neocode.log"
 
 # Create directories
 mkdir -p "${PENDING_DIR}"
-mkdir -p "${SESSION_DIR}"
 
 # Read JSON input from Claude Code via stdin
 INPUT=$(cat)
@@ -97,8 +100,7 @@ cat > "$LOCK_FILE" <<EOF
   "tool_type": "$TOOL_TYPE",
   "original_file": $(echo -n "$ORIGINAL_FILE" | jq -Rs .),
   "old_content": $(echo -n "$OLD_CONTENT" | jq -Rs .),
-  "new_content": $(echo -n "$NEW_CONTENT" | jq -Rs .),
-  "session_id": "$SESSION_ID"
+  "new_content": $(echo -n "$NEW_CONTENT" | jq -Rs .)
 }
 EOF
 
